@@ -1,31 +1,36 @@
-package com.example;
+package com.example.ui;
+
+import com.example.UserSession;
+import com.example.domain.GradeGetSet;
+import com.example.service.GradeHelpingServ; // Import the service
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
-import java.sql.*;
 import javax.swing.table.DefaultTableModel;
+import java.util.List;
 
-public class grades extends JFrame {
+public class grades_Interface extends JFrame {
 
     private JTextField gradeIdField, componentField, scoreField, finalGradeField;
     private JComboBox<String> enrollmentIdField;
     private JButton addButton, updateButton, deleteButton, viewButton, avgButton, clearButton;
     private JTable table;
     private DefaultTableModel tableModel;
-    private String loggedInUser="";
+    private String loggedInUser = "";
 
-    private static final String URL = "jdbc:mysql://localhost:3306/Student?useSSL=false&serverTimezone=UTC";
-    private static final String USER = "root";
-    private static final String PASSWORD = "vasu@iiit2028";
+    // The UI only knows about the Service layer
+    private GradeHelpingServ gradeService;
 
-    public grades() {
+    public grades_Interface() {
+        this.gradeService = new GradeHelpingServ();
 
         loggedInUser = UserSession.getInstance().getLoggedInUsername();
-        setTitle("Grades Management                "+"Welcome "+loggedInUser);
+        setTitle("Grades Management                " + "Welcome " + loggedInUser);
         setSize(850, 450);
 
-        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        // Use DISPOSE_ON_CLOSE
+        setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setLayout(new BorderLayout(10, 10));
 
 
@@ -38,7 +43,6 @@ public class grades extends JFrame {
 
         inputPanel.add(new JLabel("Enrollment ID:"));
         enrollmentIdField = new JComboBox<>();
-        loadEnrollmentIds(); // Load IDs from DB
         inputPanel.add(enrollmentIdField);
 
         inputPanel.add(new JLabel("Component (Quiz/Midterm/Endsem):"));
@@ -71,10 +75,10 @@ public class grades extends JFrame {
         inputPanel.add(buttonPanel);
         add(inputPanel, BorderLayout.NORTH);
 
-        tableModel = new DefaultTableModel(
-                new String[]{"Grade ID", "Enrollment ID", "Component", "Score", "Final Grade"},
-                0
-        );
+        tableModel = new DefaultTableModel(new String[]{"Grade ID", "Enrollment ID", "Component", "Score", "Final Grade"}, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) { return false; }
+        };
         table = new JTable(tableModel);
         JScrollPane scrollPane = new JScrollPane(table);
         add(scrollPane, BorderLayout.CENTER);
@@ -85,15 +89,20 @@ public class grades extends JFrame {
                 int selectedRow = table.getSelectedRow();
                 if (selectedRow != -1) {
                     gradeIdField.setText(tableModel.getValueAt(selectedRow, 0).toString());
+                    gradeIdField.setEditable(false); // Lock ID
+
                     enrollmentIdField.setSelectedItem(tableModel.getValueAt(selectedRow, 1).toString());
                     componentField.setText(tableModel.getValueAt(selectedRow, 2).toString());
                     scoreField.setText(tableModel.getValueAt(selectedRow, 3).toString());
-                    finalGradeField.setText(tableModel.getValueAt(selectedRow, 4).toString());
+
+                    // Handle potential null value for final_grade
+                    Object finalGradeObj = tableModel.getValueAt(selectedRow, 4);
+                    finalGradeField.setText(finalGradeObj != null ? finalGradeObj.toString() : "");
                 }
             }
         });
 
-
+        // ------------------- Actions (Refactored) -------------------
         addButton.addActionListener(e -> addGrade());
         updateButton.addActionListener(e -> updateGrade());
         deleteButton.addActionListener(e -> deleteGrade());
@@ -101,132 +110,148 @@ public class grades extends JFrame {
         avgButton.addActionListener(e -> showAverage());
         clearButton.addActionListener(e -> clearAll());
 
+        // --- Load data on start ---
+        loadEnrollmentIds();
+        fetchGrades();
         setVisible(true);
     }
 
-
+    /**
+     * Calls the service to fill the JComboBox.
+     */
     private void loadEnrollmentIds() {
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD);
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT enrollment_id FROM enrollments")) {
-
+        try {
             enrollmentIdField.removeAllItems();
-            while (rs.next()) {
-                enrollmentIdField.addItem(rs.getString("enrollment_id"));
+            List<String> enrollmentIds = gradeService.getEnrollmentIdsForDropdown();
+            for (String id : enrollmentIds) {
+                enrollmentIdField.addItem(id);
             }
-        } catch (SQLException ex) {
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error loading Enrollment IDs: " + ex.getMessage());
         }
     }
 
     private void addGrade() {
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD)) {
-            String sql = "INSERT INTO grades(grade_id, enrollment_id, component, score, final_grade) VALUES (?, ?, ?, ?, ?)";
-            PreparedStatement stmt = conn.prepareStatement(sql);
-            stmt.setString(1, gradeIdField.getText().trim());
-            stmt.setString(2, enrollmentIdField.getSelectedItem().toString());
-            stmt.setString(3, componentField.getText().trim());
-            stmt.setInt(4, Integer.parseInt(scoreField.getText().trim()));
-            stmt.setString(5, finalGradeField.getText().trim());
-            stmt.executeUpdate();
-            fetchGrades();
+        try {
+            String gradeId = gradeIdField.getText().trim();
+            String enrollmentId = enrollmentIdField.getSelectedItem().toString();
+            String component = componentField.getText().trim();
+            int score = Integer.parseInt(scoreField.getText().trim());
+            String finalGrade = finalGradeField.getText().trim();
+
+            // Call the service
+            gradeService.addGrade(gradeId, enrollmentId, component, score, finalGrade);
+
             JOptionPane.showMessageDialog(this, "Grade added successfully!");
-        } catch (SQLException ex) {
+            fetchGrades();
+            clearAll();
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Error: 'Score' must be a valid number.");
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error adding grade: " + ex.getMessage());
         }
     }
 
-
     private void updateGrade() {
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD)) {
-            String sql = "UPDATE grades SET enrollment_id=?, component=?, score=?, final_grade=? WHERE grade_id=?";
-            PreparedStatement stmt = conn.prepareStatement(sql);
-            stmt.setString(1, enrollmentIdField.getSelectedItem().toString());
-            stmt.setString(2, componentField.getText().trim());
-            stmt.setInt(3, Integer.parseInt(scoreField.getText().trim()));
-            stmt.setString(4, finalGradeField.getText().trim());
-            stmt.setString(5, gradeIdField.getText().trim());
+        int selectedRow = table.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, "Please select a row from the table to update.");
+            return;
+        }
 
-            int rows = stmt.executeUpdate();
-            if (rows > 0) {
+        try {
+            String gradeId = gradeIdField.getText().trim();
+            String enrollmentId = enrollmentIdField.getSelectedItem().toString();
+            String component = componentField.getText().trim();
+            int score = Integer.parseInt(scoreField.getText().trim());
+            String finalGrade = finalGradeField.getText().trim();
+
+            // Call the service
+            boolean success = gradeService.updateGrade(gradeId, enrollmentId, component, score, finalGrade);
+
+            if (success) {
                 JOptionPane.showMessageDialog(this, "Grade updated successfully!");
                 fetchGrades();
+                clearAll();
             } else {
-                JOptionPane.showMessageDialog(this, "No record found with ID: " + gradeIdField.getText());
+                JOptionPane.showMessageDialog(this, "No record found with ID: " + gradeId);
             }
-        } catch (SQLException ex) {
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Error: 'Score' must be a valid number.");
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error updating grade: " + ex.getMessage());
         }
     }
 
-
     private void deleteGrade() {
-        String id = gradeIdField.getText().trim();
-        if (id.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Enter Grade ID to delete.");
+        int selectedRow = table.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, "Please select a row from the table to delete.");
             return;
         }
 
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD)) {
-            String sql = "DELETE FROM grades WHERE grade_id=?";
-            PreparedStatement stmt = conn.prepareStatement(sql);
-            stmt.setString(1, id);
-            int rows = stmt.executeUpdate();
+        String gradeId = gradeIdField.getText().trim();
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "Are you sure you want to delete grade " + gradeId + "?",
+                "Confirm Deletion",
+                JOptionPane.YES_NO_OPTION);
 
-            if (rows > 0) {
+        if (confirm != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        try {
+            boolean success = gradeService.deleteGrade(gradeId);
+            if (success) {
                 JOptionPane.showMessageDialog(this, "Grade deleted successfully!");
                 fetchGrades();
+                clearAll();
             } else {
-                JOptionPane.showMessageDialog(this, "No record found with ID: " + id);
+                JOptionPane.showMessageDialog(this, "No record found with ID: " + gradeId);
             }
-        } catch (SQLException ex) {
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error deleting grade: " + ex.getMessage());
         }
     }
 
-
     private void fetchGrades() {
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD);
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT * FROM grades")) {
-
+        try {
             tableModel.setRowCount(0);
-            while (rs.next()) {
+
+            List<GradeGetSet> grades = gradeService.getAllGrades();
+
+            for (GradeGetSet g : grades) {
                 tableModel.addRow(new Object[]{
-                        rs.getString("grade_id"),
-                        rs.getString("enrollment_id"),
-                        rs.getString("component"),
-                        rs.getInt("score"),
-                        rs.getString("final_grade")
+                        g.getGradeId(),
+                        g.getEnrollmentId(),
+                        g.getComponent(),
+                        g.getScore(),
+                        g.getFinalGrade()
                 });
             }
-        } catch (SQLException ex) {
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error fetching grades: " + ex.getMessage());
         }
     }
 
     // ------------------- Show Average Score -------------------
     private void showAverage() {
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASSWORD);
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT AVG(score) AS avg_score FROM grades")) {
-
-            if (rs.next()) {
-                JOptionPane.showMessageDialog(this, "Average Score: " + String.format("%.2f", rs.getDouble("avg_score")));
-            }
-        } catch (SQLException ex) {
+        try {
+            // Call the service
+            double average = gradeService.getAverageScore();
+            JOptionPane.showMessageDialog(this, "Overall Average Score: " + String.format("%.2f", average));
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Error calculating average: " + ex.getMessage());
         }
     }
 
-
     private void clearAll() {
         gradeIdField.setText("");
+        gradeIdField.setEditable(true);
         enrollmentIdField.setSelectedIndex(-1);
         componentField.setText("");
         scoreField.setText("");
         finalGradeField.setText("");
+        table.clearSelection();
     }
-
-    // public static void main(String[] args) { }
 }
